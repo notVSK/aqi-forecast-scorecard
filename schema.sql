@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 
 -- City-level hourly truth: the MEDIAN across that city's sensors for each UTC hour.
 -- Median (not mean) so one faulty monitor does not drag the city value.
+-- Completeness: hours built from fewer than 75% of their readings are excluded. In the first
+-- 3,179 rows about 86% passed. 75% is a convention; test 50% as a sensitivity check.
 --
 -- Time alignment: OpenAQ hourly averages are labelled with their START time, and for Indian
 -- monitors that start is usually at :30 UTC (the hours follow India local time, UTC+5:30), so a
@@ -72,6 +74,7 @@ FROM observations o
 JOIN stations s USING (sensor_id)
 WHERE o.pm2_5 IS NOT NULL
   AND o.pm2_5 >= 0
+  AND COALESCE(o.coverage_pct, 100) >= 75    -- keep hours with at least 3 of 4 quarter-hour readings
 GROUP BY s.city, date_trunc('hour', o.observed_at + interval '30 minutes');
 
 -- The analysis table: each forecast matched to what actually happened
