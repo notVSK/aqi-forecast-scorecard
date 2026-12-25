@@ -15,6 +15,7 @@ reported yet; findings will be added once enough forecast-versus-actual pairs ha
 | Piece | What it does |
 |---|---|
 | `ingest_forecasts.py` | Saves the Open-Meteo PM2.5 forecast for every city, 4 times a day (GitHub Actions) |
+| `ingest_observations.py` | Loads hourly PM2.5 from the OpenAQ monitors, 4 times a day; re-reads the last 3 days and upserts so late data and missed runs heal themselves |
 | `schema.sql` | Postgres tables and the views that match each forecast to what actually happened |
 | `check_coverage.py`, `make_seed.py` | Find which cities have reporting OpenAQ monitors and generate `seed.sql` |
 | `pipeline_runs` table | Logs every run, so missed or failed runs are measurable |
@@ -28,9 +29,9 @@ measured monitor coverage; up to 10 monitors nearest each city centre).
 ## Run it yourself
 
 1. Create a Postgres database (Neon's free plan works) and run `schema.sql`, then `seed.sql`.
-2. Add the connection string as a GitHub Actions secret named `DATABASE_URL`.
-3. The workflow in `.github/workflows/forecasts.yml` then runs on a schedule, or by hand from the
-   Actions tab.
+2. Add GitHub Actions secrets: `DATABASE_URL` (the connection string) and `OPENAQ_API_KEY` (a free OpenAQ key).
+3. The workflows in `.github/workflows/` (`forecasts.yml`, `observations.yml`) then run on a schedule,
+   or by hand from the Actions tab. The observations workflow takes a `days` input to backfill history.
 
 To rebuild `seed.sql`: get a free OpenAQ API key, set `OPENAQ_API_KEY`, run `python check_coverage.py`,
 then `python make_seed.py`.

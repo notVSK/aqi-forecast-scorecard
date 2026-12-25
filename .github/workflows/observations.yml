@@ -1,0 +1,28 @@
+name: observation-loads
+
+on:
+  schedule:
+    # 4 times a day at an odd minute (UTC), offset from the forecast job.
+    # Each run re-reads the last 3 days and upserts, so a skipped or delayed run heals itself.
+    - cron: "37 2,8,14,20 * * *"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "How many trailing days to load (use a larger number to backfill)"
+        default: "3"
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python ingest_observations.py --days "${{ github.event.inputs.days || '3' }}"
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
