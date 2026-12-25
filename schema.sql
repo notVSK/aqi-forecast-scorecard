@@ -1,0 +1,83 @@
+-- AQI forecast scorecard: Postgres schema (Neon free tier is enough)
+-- Run once, e.g. in the Neon SQL editor. Safe to rerun.
+
+-- Cities being scored (filled from the coverage check)
+CREATE TABLE IF NOT EXISTS cities (
+    city  text PRIMARY KEY,
+    lat   double precision NOT NULL,
+    lon   double precision NOT NULL
+);
+
+-- Ground-truth monitors: one row per OpenAQ PM2.5 sensor used for a city
+CREATE TABLE IF NOT EXISTS stations (
+    sensor_id      bigint PRIMARY KEY,
+    city           text   NOT NULL REFERENCES cities (city),
+    location_id    bigint,
+    location_name  text,
+    lat            double precision,
+    lon            double precision
+);
+
+-- Every forecast snapshot we fetch. The API does not return the model run time,
+-- so `fetched_at` is the issue time and horizon_h is measured from it.
+-- Original forecasts cannot be backfilled later, which is why this must run daily.
+CREATE TABLE IF NOT EXISTS forecasts (
+    city         text        NOT NULL REFERENCES cities (city),
+    fetched_at   timestamptz NOT NULL,
+    target_time  timestamptz NOT NULL,
+    horizon_h    integer     NOT NULL,
+    pm2_5        real,
+    PRIMARY KEY (city, fetched_at, target_time)
+);
+CREATE INDEX IF NOT EXISTS forecasts_target_idx ON forecasts (city, target_time);
+
+-- Hourly observations from OpenAQ (one row per sensor per hour)
+CREATE TABLE IF NOT EXISTS observations (
+    sensor_id     bigint      NOT NULL REFERENCES stations (sensor_id),
+    observed_at   timestamptz NOT NULL,      -- start of the hour, UTC
+    pm2_5         real,
+    coverage_pct  real,                      -- how complete that hour was, as reported
+    PRIMARY KEY (sensor_id, observed_at)
+);
+
+-- One row per pipeline run, so gaps and failures are measurable (and reportable)
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    run_id         bigserial PRIMARY KEY,
+    job            text        NOT NULL,      -- 'forecasts' or 'observations'
+    started_at     timestamptz NOT NULL DEFAULT now(),
+    finished_at    timestamptz,
+    status         text,                      -- 'ok' or 'error'
+    rows_written   integer,
+    error_message  text
+);
+
+-- City-level hourly truth: the MEDIAN across that city's sensors for the hour.
+-- Median (not mean) so one faulty monitor does not drag the city value.
+CREATE OR REPLACE VIEW city_hourly_obs AS
+SELECT
+    s.city,
+    o.observed_at,
+    percentile_cont(0.5) WITHIN GROUP (ORDER BY o.pm2_5) AS pm2_5_actual,
+    count(*)                                              AS n_sensors
+FROM observations o
+JOIN stations s USING (sensor_id)
+WHERE o.pm2_5 IS NOT NULL
+  AND o.pm2_5 >= 0
+GROUP BY s.city, o.observed_at;
+
+-- The analysis table: each forecast matched to what actually happened
+CREATE OR REPLACE VIEW forecast_vs_actual AS
+SELECT
+    f.city,
+    f.fetched_at,
+    f.target_time,
+    f.horizon_h,
+    f.pm2_5          AS forecast,
+    a.pm2_5_actual   AS actual,
+    a.n_sensors,
+    f.pm2_5 - a.pm2_5_actual AS error
+FROM forecasts f
+JOIN city_hourly_obs a
+  ON a.city = f.city
+ AND a.observed_at = date_trunc('hour', f.target_time)
+WHERE f.pm2_5 IS NOT NULL;
